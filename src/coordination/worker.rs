@@ -12,6 +12,7 @@ use crate::config::{BASE_DELAY, MAX_DELAY, MAX_RETRIES, QUERY_TIMEOUT};
 use crate::db::Pool;
 use crate::formats::{FileReader, Record};
 use crate::telemetry::TelemetryEvent;
+use sqlx::AssertSqlSafe;
 
 /// Apply `--exclude-columns` field filtering to a batch of records.
 ///
@@ -889,7 +890,9 @@ async fn run_raw_sql_pg(
     sql: &str,
 ) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
     use sqlx::Executor;
-    (&mut **conn).execute(sqlx::raw_sql(sql)).await
+    (&mut **conn)
+        .execute(sqlx::raw_sql(AssertSqlSafe(sql)))
+        .await
 }
 
 #[cfg(test)]
@@ -898,7 +901,9 @@ async fn run_raw_sql_sqlite(
     sql: &str,
 ) -> Result<sqlx::sqlite::SqliteQueryResult, sqlx::Error> {
     use sqlx::Executor;
-    (&mut **conn).execute(sqlx::raw_sql(sql)).await
+    (&mut **conn)
+        .execute(sqlx::raw_sql(AssertSqlSafe(sql)))
+        .await
 }
 
 #[cfg(test)]

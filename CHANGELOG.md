@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- Connections to Aurora DSQL offer hybrid post-quantum key exchange
+  (`X25519MLKEM768`) and use it when the server supports it. The loader moves
+  to sqlx 0.9 and aurora-dsql-sqlx-connector 0.2.3 with the aws-lc-rs TLS
+  provider. No CLI changes.
+
 ## [3.3.0] - 2026-07-21
 
 ### Added

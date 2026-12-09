@@ -199,7 +199,7 @@ async fn query_sqlite_table_schema(
 
         // PRAGMA table_info returns: (cid, name, type, notnull, dflt_value, pk)
         let rows: Vec<(i32, String, String, i32, Option<String>, i32)> =
-            sqlx::query_as(&pragma_sql)
+            sqlx::query_as(sqlx::AssertSqlSafe(pragma_sql.as_str()))
                 .fetch_all(&mut **sqlite_conn)
                 .await?;
 
