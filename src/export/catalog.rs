@@ -4,7 +4,7 @@
 //! pure and unit-tested here.
 
 use anyhow::{Context, Result};
-use sqlx::Row;
+use sqlx::{AssertSqlSafe, Row};
 
 use super::ddl::{ColumnDef, TableDef};
 use super::document::TableExport;
@@ -355,7 +355,7 @@ async fn read_rows(
     };
     let sql = format!("SELECT {col_list} FROM {qualified}{order}");
 
-    let pg_rows = sqlx::query(&sql)
+    let pg_rows = sqlx::query(AssertSqlSafe(sql.as_str()))
         .fetch_all(pool)
         .await
         .with_context(|| format!("Failed to read rows from {schema}.{table}"))?;

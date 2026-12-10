@@ -33,6 +33,7 @@ mod tests {
     use arrow::record_batch::RecordBatch;
     use parquet::arrow::ArrowWriter;
     use parquet::file::properties::WriterProperties;
+    use sqlx::AssertSqlSafe;
     use std::collections::{HashMap, HashSet};
     use std::io::Write;
     use std::process::Command;
@@ -87,7 +88,10 @@ mod tests {
             && let PoolConnection::Sqlite(ref mut sqlite_conn) = conn
         {
             let sql = format!("CREATE TABLE {} ({})", table_name, columns);
-            sqlx::query(&sql).execute(&mut **sqlite_conn).await.unwrap();
+            sqlx::query(AssertSqlSafe(sql.as_str()))
+                .execute(&mut **sqlite_conn)
+                .await
+                .unwrap();
         }
         pool
     }
@@ -212,7 +216,7 @@ mod tests {
             && let PoolConnection::Sqlite(ref mut sqlite_conn) = conn
         {
             let sql = format!("SELECT COUNT(*) FROM {}", table_name);
-            let (count,): (i64,) = sqlx::query_as(&sql)
+            let (count,): (i64,) = sqlx::query_as(AssertSqlSafe(sql.as_str()))
                 .fetch_one(&mut **sqlite_conn)
                 .await
                 .unwrap();
@@ -4401,7 +4405,7 @@ mod tests {
 
         // 1. SOURCE table with full type variety. Each row exercises a
         // distinct decode class.
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "CREATE TABLE {src} (
                 id BIGINT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -4410,14 +4414,14 @@ mod tests {
                 payload JSONB,
                 ts TIMESTAMPTZ
             )"
-        ))
+        )))
         .execute(&pg_pool)
         .await?;
 
         // Pre-create DST with the same column SET but in DIFFERENT order than
         // pg_dump emits — exercises name-based reorder against real pg_dump
         // output. pg_dump emits columns in attnum (creation) order.
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "CREATE TABLE {dst} (
                 ts TIMESTAMPTZ,
                 payload JSONB,
@@ -4426,7 +4430,7 @@ mod tests {
                 name TEXT NOT NULL,
                 id BIGINT PRIMARY KEY
             )"
-        ))
+        )))
         .execute(&pg_pool)
         .await?;
 
@@ -4437,12 +4441,12 @@ mod tests {
         // but this test pre-dates that fix and seeds only NULL for `note`;
         // adding an empty-string row here would broaden the round-trip
         // assertion shape and is tracked separately.
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "INSERT INTO {src} (id, name, note, blob, payload, ts) VALUES
                 (1, 'plain',         E'tab\\there',  E'\\\\xDEADBEEF', '{{\"a\":1}}'::jsonb,  '2024-01-15 12:34:56+00'),
                 (2, 'unicode-naïve', E'two\\nlines', E'\\\\x00FF',     '[1,2,3,null]'::jsonb, '2024-06-30 23:59:59.123456+00'),
                 (3, 'null-fields',    NULL,          NULL,             NULL,                  NULL)"
-        ))
+        )))
         .execute(&pg_pool)
         .await?;
 
@@ -4515,22 +4519,22 @@ mod tests {
         // 5. Type-aware fidelity check: PG itself compares src vs dst, so any
         // BYTEA/JSONB/TIMESTAMPTZ/NULL drift surfaces as a non-empty diff.
         // Run EXCEPT in both directions to catch missing AND extra rows.
-        let (src_minus_dst,): (i64,) = sqlx::query_as(&format!(
+        let (src_minus_dst,): (i64,) = sqlx::query_as(AssertSqlSafe(format!(
             "SELECT COUNT(*) FROM (
                  SELECT id, name, note, blob, payload, ts FROM {src}
                  EXCEPT
                  SELECT id, name, note, blob, payload, ts FROM {dst}
              ) diff"
-        ))
+        )))
         .fetch_one(&pg_pool)
         .await?;
-        let (dst_minus_src,): (i64,) = sqlx::query_as(&format!(
+        let (dst_minus_src,): (i64,) = sqlx::query_as(AssertSqlSafe(format!(
             "SELECT COUNT(*) FROM (
                  SELECT id, name, note, blob, payload, ts FROM {dst}
                  EXCEPT
                  SELECT id, name, note, blob, payload, ts FROM {src}
              ) diff"
-        ))
+        )))
         .fetch_one(&pg_pool)
         .await?;
 
@@ -4548,19 +4552,19 @@ mod tests {
             );
             let projection = "id, name, note, encode(blob, 'hex'), \
                               payload::text, ts::text";
-            let in_src: Vec<DiffRow> = sqlx::query_as(&format!(
+            let in_src: Vec<DiffRow> = sqlx::query_as(AssertSqlSafe(format!(
                 "SELECT {projection} FROM {src} \
                  EXCEPT \
                  SELECT {projection} FROM {dst} ORDER BY id"
-            ))
+            )))
             .fetch_all(&pg_pool)
             .await
             .unwrap_or_default();
-            let in_dst: Vec<DiffRow> = sqlx::query_as(&format!(
+            let in_dst: Vec<DiffRow> = sqlx::query_as(AssertSqlSafe(format!(
                 "SELECT {projection} FROM {dst} \
                  EXCEPT \
                  SELECT {projection} FROM {src} ORDER BY id"
-            ))
+            )))
             .fetch_all(&pg_pool)
             .await
             .unwrap_or_default();
@@ -4569,13 +4573,14 @@ mod tests {
             );
         }
 
-        let (dst_count,): (i64,) = sqlx::query_as(&format!("SELECT COUNT(*)::BIGINT FROM {dst}"))
-            .fetch_one(&pg_pool)
-            .await?;
+        let (dst_count,): (i64,) =
+            sqlx::query_as(AssertSqlSafe(format!("SELECT COUNT(*)::BIGINT FROM {dst}")))
+                .fetch_one(&pg_pool)
+                .await?;
         assert_eq!(dst_count, 3, "dst must contain exactly 3 rows post-load");
 
         // 6. Cleanup. Best-effort; CI tears the container down anyway.
-        let _ = sqlx::query(&format!("DROP TABLE IF EXISTS {src}, {dst}"))
+        let _ = sqlx::query(AssertSqlSafe(format!("DROP TABLE IF EXISTS {src}, {dst}")))
             .execute(&pg_pool)
             .await;
         Ok(())
@@ -4625,15 +4630,15 @@ mod tests {
         //   events_label_idx CREATE INDEX … USING btree
         //                                         → index_async + index_using
         //   events.note     NOT NULL DEFAULT ''   (preserved as-is)
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "CREATE TABLE {users_src} (
                 id SERIAL PRIMARY KEY,
                 email TEXT NOT NULL UNIQUE
             )"
-        ))
+        )))
         .execute(&pg_pool)
         .await?;
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "CREATE TABLE {events_src} (
                 id SERIAL PRIMARY KEY,
                 label TEXT NOT NULL,
@@ -4642,18 +4647,18 @@ mod tests {
                 payload JSONB,
                 created_at TIMESTAMPTZ NOT NULL
             )"
-        ))
+        )))
         .execute(&pg_pool)
         .await?;
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "CREATE INDEX {events_src}_label_idx ON {events_src}(label)"
-        ))
+        )))
         .execute(&pg_pool)
         .await?;
 
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "INSERT INTO {users_src} (email) VALUES ('a@example.com'), ('b@example.com')"
-        ))
+        )))
         .execute(&pg_pool)
         .await?;
 
@@ -4674,7 +4679,7 @@ mod tests {
         //        MUST NOT be misread as the NULL sentinel.
         // Row 8: NULL `note` is impossible (NOT NULL); NULL `user_id`,
         //        `payload`, AND a microsecond TS at year boundary.
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "INSERT INTO {events_src} (label, note, user_id, payload, created_at) VALUES
                 ('alpha',   'first',                  1,    '{{\"k\":\"v\"}}'::jsonb,                  '2024-01-15 12:34:56.789012+00'),
                 ('beta',    '',                       2,    '[1,2,3,null]'::jsonb,                     '2024-06-30 23:59:59.123456+00'),
@@ -4684,7 +4689,7 @@ mod tests {
                 ('zeta',    E'back\\\\slash',         2,    '42'::jsonb,                                '2024-12-31 23:59:59.999999+00'),
                 ('eta',     E'null-\\\\N-marker',     1,    '[]'::jsonb,                                '2025-01-01 00:00:00+00'),
                 ('theta',   'no-fk',                  NULL, NULL,                                       '2025-12-31 00:00:00+00')"
-        ))
+        )))
         .execute(&pg_pool)
         .await?;
 
@@ -4834,10 +4839,10 @@ mod tests {
         for (table, col) in [(&users_src, "id"), (&events_src, "id")] {
             let (is_identity,): (String,) =
                 aurora_dsql_sqlx_connector::retry_on_occ(&occ, || async {
-                    sqlx::query_as(&format!(
+                    sqlx::query_as(AssertSqlSafe(format!(
                         "SELECT is_identity FROM information_schema.columns \
                      WHERE table_schema='public' AND table_name='{table}' AND column_name='{col}'"
-                    ))
+                    )))
                     .fetch_one(&dsql_pool)
                     .await
                 })
@@ -4850,11 +4855,11 @@ mod tests {
 
         // The ALTER-added FK is retained as NOT VALID.
         let (fk_count,): (i64,) = aurora_dsql_sqlx_connector::retry_on_occ(&occ, || async {
-            sqlx::query_as(&format!(
+            sqlx::query_as(AssertSqlSafe(format!(
                 "SELECT COUNT(*) FROM information_schema.table_constraints \
                  WHERE table_schema='public' AND table_name='{events_src}' \
                  AND constraint_type='FOREIGN KEY'"
-            ))
+            )))
             .fetch_one(&dsql_pool)
             .await
         })
@@ -4867,11 +4872,11 @@ mod tests {
         // Inline UNIQUE survives the pg_dump → ALTER → collapse round-trip.
         let (users_unique_count,): (i64,) =
             aurora_dsql_sqlx_connector::retry_on_occ(&occ, || async {
-                sqlx::query_as(&format!(
+                sqlx::query_as(AssertSqlSafe(format!(
                     "SELECT COUNT(*) FROM information_schema.table_constraints \
                  WHERE table_schema='public' AND table_name='{users_src}' \
                  AND constraint_type='UNIQUE'"
-                ))
+                )))
                 .fetch_one(&dsql_pool)
                 .await
             })
@@ -4884,10 +4889,10 @@ mod tests {
         // JSONB preserved: DSQL supports it natively, so the column stays
         // `jsonb` (dsql-lint >=0.2.6 no longer rewrites it to `json`).
         let (payload_type,): (String,) = aurora_dsql_sqlx_connector::retry_on_occ(&occ, || async {
-    sqlx::query_as(&format!(
+    sqlx::query_as(AssertSqlSafe(format!(
                 "SELECT data_type FROM information_schema.columns \
                  WHERE table_schema='public' AND table_name='{events_src}' AND column_name='payload'"
-            ))
+            )))
             .fetch_one(&dsql_pool)
             .await
         })
@@ -4900,10 +4905,10 @@ mod tests {
         // NOT NULL DEFAULT '' preserved on events.note.
         let (note_nullable, note_default): (String, Option<String>) =
             aurora_dsql_sqlx_connector::retry_on_occ(&occ, || async {
-                sqlx::query_as(&format!(
+                sqlx::query_as(AssertSqlSafe(format!(
                     "SELECT is_nullable, column_default FROM information_schema.columns \
                  WHERE table_schema='public' AND table_name='{events_src}' AND column_name='note'"
-                ))
+                )))
                 .fetch_one(&dsql_pool)
                 .await
             })
@@ -4929,10 +4934,10 @@ mod tests {
         }
 
         let rows: Vec<EventRow> = aurora_dsql_sqlx_connector::retry_on_occ(&occ, || async {
-            sqlx::query_as(&format!(
+            sqlx::query_as(AssertSqlSafe(format!(
                 "SELECT label, note, user_id, payload, created_at \
                  FROM {events_src} ORDER BY label"
-            ))
+            )))
             .fetch_all(&dsql_pool)
             .await
         })
@@ -5033,9 +5038,11 @@ mod tests {
             email: String,
         }
         let user_rows: Vec<UserRow> = aurora_dsql_sqlx_connector::retry_on_occ(&occ, || async {
-            sqlx::query_as(&format!("SELECT email FROM {users_src} ORDER BY email"))
-                .fetch_all(&dsql_pool)
-                .await
+            sqlx::query_as(AssertSqlSafe(format!(
+                "SELECT email FROM {users_src} ORDER BY email"
+            )))
+            .fetch_all(&dsql_pool)
+            .await
         })
         .await?;
         let emails: Vec<&str> = user_rows.iter().map(|u| u.email.as_str()).collect();
@@ -5050,9 +5057,9 @@ mod tests {
             // Find events row (label 'alpha') and corrupt its note. `id` is
             // BIGINT after the SERIAL→IDENTITY rewrite, so fetch as i64.
             let (alpha_id,): (i64,) = aurora_dsql_sqlx_connector::retry_on_occ(&occ, || async {
-                sqlx::query_as(&format!(
+                sqlx::query_as(AssertSqlSafe(format!(
                     "SELECT id FROM {events_src} WHERE label = 'alpha'"
-                ))
+                )))
                 .fetch_one(&dsql_pool)
                 .await
             })
@@ -5084,9 +5091,9 @@ mod tests {
         }
 
         // ── Cleanup: best-effort (per-run CI cluster is torn down anyway).
-        let _ = sqlx::query(&format!(
+        let _ = sqlx::query(AssertSqlSafe(format!(
             "DROP TABLE IF EXISTS {events_src}, {users_src} CASCADE"
-        ))
+        )))
         .execute(&pg_pool)
         .await;
         let _ = dsql_pool
@@ -5184,10 +5191,11 @@ mod tests {
         // Guard against a trivial pass: prove the column REALLY coerced the
         // value (so the recast genuinely had to round to match, not just
         // compare equal text). 1.005 must be stored as 1.01.
-        let (stored_amt,): (String,) =
-            sqlx::query_as(&format!("SELECT amt::text FROM {table} WHERE id = 1"))
-                .fetch_one(&dsql_pool)
-                .await?;
+        let (stored_amt,): (String,) = sqlx::query_as(AssertSqlSafe(format!(
+            "SELECT amt::text FROM {table} WHERE id = 1"
+        )))
+        .fetch_one(&dsql_pool)
+        .await?;
         assert_eq!(
             stored_amt, "1.01",
             "column must have rounded 1.005→1.01 (else the test isn't exercising typmod)"
@@ -5268,9 +5276,9 @@ mod tests {
         // Guard against a trivial pass: prove the PK actually canonicalized
         // (so the source-text echo genuinely had to differ from the target's
         // CAST(pk AS TEXT)). Source `1.5` must be stored as `1.50`.
-        let (stored_pk,): (String,) = sqlx::query_as(&format!(
+        let (stored_pk,): (String,) = sqlx::query_as(AssertSqlSafe(format!(
             "SELECT id::text FROM {table} WHERE note = 'alpha'"
-        ))
+        )))
         .fetch_one(&dsql_pool)
         .await?;
         assert_eq!(
@@ -5501,10 +5509,10 @@ mod tests {
 
         // ── The identity column re-lands as an identity on the destination. ─
         let (is_identity,): (String,) = aurora_dsql_sqlx_connector::retry_on_occ(&occ, || async {
-            sqlx::query_as(&format!(
+            sqlx::query_as(AssertSqlSafe(format!(
                 "SELECT is_identity FROM information_schema.columns \
                      WHERE table_schema='public' AND table_name='{table}' AND column_name='id'"
-            ))
+            )))
             .fetch_one(&dsql_pool)
             .await
         })
@@ -5519,9 +5527,9 @@ mod tests {
             payload: Option<serde_json::Value>,
         }
         let rows: Vec<Row> = aurora_dsql_sqlx_connector::retry_on_occ(&occ, || async {
-            sqlx::query_as(&format!(
+            sqlx::query_as(AssertSqlSafe(format!(
                 "SELECT id, email, payload FROM public.{table} ORDER BY id"
-            ))
+            )))
             .fetch_all(&dsql_pool)
             .await
         })
@@ -5540,9 +5548,9 @@ mod tests {
         // Safe under retry: an OCC-conflicted INSERT does not commit, so a retry
         // does not double-insert.
         let (next_id,): (i64,) = aurora_dsql_sqlx_connector::retry_on_occ(&occ, || async {
-            sqlx::query_as(&format!(
+            sqlx::query_as(AssertSqlSafe(format!(
                 "INSERT INTO public.{table} (email) VALUES ('c@example.com') RETURNING id"
-            ))
+            )))
             .fetch_one(&dsql_pool)
             .await
         })
@@ -5911,7 +5919,7 @@ mod tests {
         // pg_get_indexdef emission + the ASYNC/USING normalization is covered
         // by the dsql-lint unit/probe path; this test focuses on the schema +
         // data fidelity Postgres can verify.
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "CREATE TABLE {src} (
                  id BIGINT GENERATED BY DEFAULT AS IDENTITY (CACHE 1) PRIMARY KEY,
                  name VARCHAR(50) NOT NULL,
@@ -5922,18 +5930,18 @@ mod tests {
                  payload JSONB,
                  ts TIMESTAMPTZ
              )"
-        ))
+        )))
         .execute(&pg_pool)
         .await?;
 
         // Each row hits a distinct decode class: embedded tab/newline,
         // backslash, the literal text "\N", bytea hex, jsonb, NULLs.
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "INSERT INTO {src} (id, name, bal, status, note, blob, payload, ts) VALUES
                  (1, 'plain',   12.50, 'active',  E'tab\\there',  E'\\\\xDEADBEEF', '{{\"a\":1}}'::jsonb,  '2024-01-15 12:34:56+00'),
                  (2, 'naïve',   0.00, 'paused',  E'two\\nlines', E'\\\\x00FF',     '[1,2,3,null]'::jsonb, '2024-06-30 23:59:59.123456+00'),
                  (3, 'literal', NULL,  'active',  E'\\\\N text',    NULL,             NULL,                  NULL)"
-        ))
+        )))
         .execute(&pg_pool)
         .await?;
 
@@ -6001,14 +6009,14 @@ mod tests {
         // FIDELITY: PG compares src vs dst itself, both directions.
         let projection =
             "id, name, bal, status, note, encode(blob, 'hex'), payload::text, ts::text";
-        let (src_minus_dst,): (i64,) = sqlx::query_as(&format!(
+        let (src_minus_dst,): (i64,) = sqlx::query_as(AssertSqlSafe(format!(
             "SELECT COUNT(*) FROM (SELECT {projection} FROM {src} EXCEPT SELECT {projection} FROM {dst}) d"
-        ))
+        )))
         .fetch_one(&pg_pool)
         .await?;
-        let (dst_minus_src,): (i64,) = sqlx::query_as(&format!(
+        let (dst_minus_src,): (i64,) = sqlx::query_as(AssertSqlSafe(format!(
             "SELECT COUNT(*) FROM (SELECT {projection} FROM {dst} EXCEPT SELECT {projection} FROM {src}) d"
-        ))
+        )))
         .fetch_one(&pg_pool)
         .await?;
         assert_eq!(
@@ -6019,10 +6027,12 @@ mod tests {
 
         // Identity continuation: a fresh insert into dst (no explicit id)
         // must not collide with the loaded ids (max was 3).
-        sqlx::query(&format!("INSERT INTO {dst} (name) VALUES ('after')"))
-            .execute(&pg_pool)
-            .await?;
-        let (max_id,): (i64,) = sqlx::query_as(&format!("SELECT MAX(id) FROM {dst}"))
+        sqlx::query(AssertSqlSafe(format!(
+            "INSERT INTO {dst} (name) VALUES ('after')"
+        )))
+        .execute(&pg_pool)
+        .await?;
+        let (max_id,): (i64,) = sqlx::query_as(AssertSqlSafe(format!("SELECT MAX(id) FROM {dst}")))
             .fetch_one(&pg_pool)
             .await?;
         assert!(
@@ -6030,7 +6040,7 @@ mod tests {
             "identity must continue past loaded rows, got {max_id}"
         );
 
-        let _ = sqlx::query(&format!("DROP TABLE IF EXISTS {src}, {dst}"))
+        let _ = sqlx::query(AssertSqlSafe(format!("DROP TABLE IF EXISTS {src}, {dst}")))
             .execute(&pg_pool)
             .await;
         Ok(())
@@ -6195,7 +6205,7 @@ mod tests {
         dsql_pool
             .execute_query(&format!("INSERT INTO {dst} (name) VALUES ('after')"))
             .await?;
-        let (max_id,): (i64,) = sqlx::query_as(&format!("SELECT MAX(id) FROM {dst}"))
+        let (max_id,): (i64,) = sqlx::query_as(AssertSqlSafe(format!("SELECT MAX(id) FROM {dst}")))
             .fetch_one(&dsql_pool)
             .await?;
         assert!(

@@ -8,7 +8,9 @@ use either::Either;
 use futures::TryStreamExt;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
-use sqlx::{Database, Describe, Error, Execute, Executor, postgres::PgConnection};
+use sqlx::{
+    AssertSqlSafe, Database, Describe, Error, Execute, Executor, SqlStr, postgres::PgConnection,
+};
 use std::time::Duration;
 
 /// Inner pool variants
@@ -165,12 +167,12 @@ impl Pool {
         match &self.inner {
             PoolInner::Postgres(pool) => {
                 let mut conn = pool.acquire().await?;
-                sqlx::query(sql).execute(&mut *conn).await?;
+                sqlx::query(AssertSqlSafe(sql)).execute(&mut *conn).await?;
                 Ok(())
             }
             #[cfg(test)]
             PoolInner::Sqlite(pool) => {
-                sqlx::query(sql).execute(pool).await?;
+                sqlx::query(AssertSqlSafe(sql)).execute(pool).await?;
                 Ok(())
             }
         }
@@ -194,7 +196,7 @@ impl Pool {
         match &self.inner {
             PoolInner::Postgres(pool) => {
                 let mut conn = pool.acquire().await?;
-                let mut query = sqlx::query_as::<_, T>(sql);
+                let mut query = sqlx::query_as::<_, T>(AssertSqlSafe(sql));
                 for value in bind_values {
                     query = query.bind(*value);
                 }
@@ -207,7 +209,7 @@ impl Pool {
                 for i in (1..=bind_values.len()).rev() {
                     sqlite_sql = sqlite_sql.replace(&format!("${}", i), "?");
                 }
-                let mut query = sqlx::query_as::<_, T>(&sqlite_sql);
+                let mut query = sqlx::query_as::<_, T>(AssertSqlSafe(sqlite_sql.as_str()));
                 for value in bind_values {
                     query = query.bind(*value);
                 }
@@ -353,7 +355,9 @@ impl Pool {
                 // First check if table has primary key
                 let pragma_sql = format!("PRAGMA table_info({})", sqlite_table);
                 let rows: Vec<(i32, String, String, i32, Option<String>, i32)> =
-                    sqlx::query_as(&pragma_sql).fetch_all(pool).await?;
+                    sqlx::query_as(AssertSqlSafe(pragma_sql.as_str()))
+                        .fetch_all(pool)
+                        .await?;
 
                 // Check if any column is a primary key
                 let has_pk = rows.iter().any(|row| row.5 > 0);
@@ -364,7 +368,9 @@ impl Pool {
                 // Check for unique indexes
                 let index_sql = format!("PRAGMA index_list({})", sqlite_table);
                 let indexes: Vec<(i32, String, i32, String, i32)> =
-                    sqlx::query_as(&index_sql).fetch_all(pool).await?;
+                    sqlx::query_as(AssertSqlSafe(index_sql.as_str()))
+                        .fetch_all(pool)
+                        .await?;
 
                 // Column 2 (index 2) is the 'unique' flag (1 = unique, 0 = not unique)
                 let has_unique_index = indexes.iter().any(|idx| idx.2 == 1);
@@ -435,8 +441,9 @@ impl Pool {
                     "SELECT name FROM pragma_table_info('{}') WHERE pk > 0 ORDER BY pk",
                     table_name
                 );
-                let pk_columns: Vec<(String,)> =
-                    sqlx::query_as(&pk_sql).fetch_all(&mut *conn).await?;
+                let pk_columns: Vec<(String,)> = sqlx::query_as(AssertSqlSafe(pk_sql.as_str()))
+                    .fetch_all(&mut *conn)
+                    .await?;
 
                 if !pk_columns.is_empty() {
                     return Ok(pk_columns.into_iter().map(|(col,)| col).collect());
@@ -447,14 +454,16 @@ impl Pool {
                     "SELECT name FROM pragma_index_list('{}') WHERE [unique] = 1",
                     table_name
                 );
-                let indexes: Vec<(String,)> =
-                    sqlx::query_as(&index_sql).fetch_all(&mut *conn).await?;
+                let indexes: Vec<(String,)> = sqlx::query_as(AssertSqlSafe(index_sql.as_str()))
+                    .fetch_all(&mut *conn)
+                    .await?;
 
                 // Get columns from first unique index
                 if let Some((index_name,)) = indexes.first() {
                     let cols_sql = format!("SELECT name FROM pragma_index_info('{}')", index_name);
-                    let cols: Vec<(String,)> =
-                        sqlx::query_as(&cols_sql).fetch_all(&mut *conn).await?;
+                    let cols: Vec<(String,)> = sqlx::query_as(AssertSqlSafe(cols_sql.as_str()))
+                        .fetch_all(&mut *conn)
+                        .await?;
                     return Ok(cols.into_iter().map(|(col,)| col).collect());
                 }
 
@@ -464,7 +473,7 @@ impl Pool {
     }
 }
 
-impl Executor<'_> for &'_ Pool {
+impl<'c> Executor<'c> for &'_ Pool {
     type Database = sqlx::Postgres;
 
     fn fetch_many<'e, 'q: 'e, E>(
@@ -508,11 +517,14 @@ impl Executor<'_> for &'_ Pool {
         })
     }
 
-    fn prepare_with<'e, 'q: 'e>(
+    fn prepare_with<'e>(
         self,
-        sql: &'q str,
+        sql: SqlStr,
         parameters: &'e [<Self::Database as Database>::TypeInfo],
-    ) -> BoxFuture<'e, Result<sqlx::postgres::PgStatement<'q>, Error>> {
+    ) -> BoxFuture<'e, Result<sqlx::postgres::PgStatement, Error>>
+    where
+        'c: 'e,
+    {
         let pool = match &self.inner {
             PoolInner::Postgres(pool) => pool.clone(),
             #[cfg(test)]
@@ -526,9 +538,9 @@ impl Executor<'_> for &'_ Pool {
     }
 
     #[doc(hidden)]
-    fn describe<'e, 'q: 'e>(
+    fn describe<'e>(
         self,
-        sql: &'q str,
+        sql: SqlStr,
     ) -> BoxFuture<'e, Result<Describe<sqlx::postgres::Postgres>, Error>> {
         let pool = match &self.inner {
             PoolInner::Postgres(pool) => pool.clone(),
@@ -575,5 +587,73 @@ mod tests {
             .await
             .unwrap();
         assert!(pool.table_exists("public", "t").await.unwrap());
+    }
+
+    /// Accepts one connection, answers the Postgres SSLRequest and returns the
+    /// groups in the client's TLS ClientHello key_share extension.
+    async fn offered_groups(listener: tokio::net::TcpListener) -> Vec<u16> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut ssl_request = [0u8; 8];
+        socket.read_exact(&mut ssl_request).await.unwrap();
+        socket.write_all(b"S").await.unwrap();
+        let mut header = [0u8; 5];
+        socket.read_exact(&mut header).await.unwrap();
+        let mut record = vec![0u8; u16::from_be_bytes([header[3], header[4]]).into()];
+        socket.read_exact(&mut record).await.unwrap();
+        key_share_groups(&record)
+    }
+
+    fn key_share_groups(client_hello: &[u8]) -> Vec<u16> {
+        let u16_at =
+            |i: usize| usize::from(u16::from_be_bytes([client_hello[i], client_hello[i + 1]]));
+        // Handshake header, legacy_version and random, then session id, cipher suites and compression methods.
+        let mut pos = 4 + 2 + 32;
+        pos += 1 + usize::from(client_hello[pos]);
+        pos += 2 + u16_at(pos);
+        pos += 1 + usize::from(client_hello[pos]);
+        let end = pos + 2 + u16_at(pos);
+        pos += 2;
+        while pos < end {
+            let (ext_type, ext_len) = (u16_at(pos), u16_at(pos + 2));
+            pos += 4;
+            if ext_type == 51 {
+                let mut groups = Vec::new();
+                let mut share = pos + 2;
+                while share < pos + ext_len {
+                    groups.push(u16::from_be_bytes([
+                        client_hello[share],
+                        client_hello[share + 1],
+                    ]));
+                    share += 4 + u16_at(share + 2);
+                }
+                return groups;
+            }
+            pos += ext_len;
+        }
+        Vec::new()
+    }
+
+    /// The loader's TLS must offer the hybrid post-quantum key exchange
+    /// X25519MLKEM768, which the ring provider can't.
+    #[tokio::test]
+    async fn tls_offers_hybrid_post_quantum_key_exchange() {
+        use sqlx::Connection;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let options = sqlx::postgres::PgConnectOptions::new()
+            .host("127.0.0.1")
+            .port(listener.local_addr().unwrap().port())
+            .ssl_mode(sqlx::postgres::PgSslMode::VerifyFull);
+
+        let groups = tokio::select! {
+            groups = offered_groups(listener) => groups,
+            result = PgConnection::connect_with(&options) => panic!("connection ended before the TLS ClientHello: {:?}", result.err()),
+        };
+
+        assert_eq!(
+            groups.first(),
+            Some(&0x11ec),
+            "first key share is not X25519MLKEM768: {groups:04x?}"
+        );
     }
 }
