@@ -46,12 +46,13 @@ This project is written in Rust. To contribute, you'll need:
 
 ### Prerequisites
 
-1. **Rust 1.85+**: Install from https://rustup.rs/
+1. **Rust 1.94.1+**: Install from https://rustup.rs/
    ```bash
    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
    ```
 
-   The project uses edition 2024, so Rust 1.85 or later is required.
+   The project uses edition 2024, and its locked dependencies (the AWS SDK for
+   Rust) require Rust 1.94.1 or later.
 
 2. **AWS CLI**: For testing (optional)
    ```bash
