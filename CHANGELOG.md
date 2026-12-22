@@ -8,6 +8,10 @@
   to sqlx 0.9 and aurora-dsql-sqlx-connector 0.2.3 with the aws-lc-rs TLS
   provider. No CLI changes.
 
+### Changed
+- Building from source requires Rust 1.94.1 or later (the locked AWS SDK for
+  Rust crates require it).
+
 ## [3.3.0] - 2026-07-21
 
 ### Added

@@ -413,7 +413,7 @@ aurora-dsql-loader load \
 
 ## Requirements
 
-- **Rust**: 1.85 or later (for building)
+- **Rust**: 1.94.1 or later (for building)
 - **AWS**: Aurora DSQL cluster with `dsql:DbConnectAdmin` or `dsql:DbConnect` permissions
 - **Credentials**: Configured via AWS CLI, SSO, or IAM role
 
